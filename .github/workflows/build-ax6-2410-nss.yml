@@ -42,10 +42,14 @@ jobs:
           cd openwrt
           ./scripts/feeds update -a && ./scripts/feeds install -a
 
+          # 1. 导入仓库自带的 NSS 黄金配置模板作为底座
           cp nss-setup/config-nss.seed .config
+
+          # 2. 替换默认管理 IP 为 10.0.0.1
           sed -i 's/192\.168\.1\.1/10.0.0.1/g' package/base-files/files/bin/config_generate
           sed -i 's/192\.168\.10\.1/10.0.0.1/g' package/base-files/files/bin/config_generate
 
+          # 3. 注入首次启动初始化脚本：锁定 10.0.0.1/24 + 默认简体中文
           mkdir -p files/etc/uci-defaults
           cat << 'EOF' > files/etc/uci-defaults/99-custom-ip
           uci set network.lan.ipaddr='10.0.0.1'
@@ -58,18 +62,28 @@ jobs:
           EOF
           chmod +x files/etc/uci-defaults/99-custom-ip
 
+          # 4. 检查并确保 AX6 设备树未限制 512MB 内存
           AX6_DTS_DIR="target/linux/qualcommax/files/arch/arm64/boot/dts/qcom"
           if [ -d "$AX6_DTS_DIR" ]; then
             grep -rn "0x20000000" "$AX6_DTS_DIR"/*ax6* || true
             sed -i 's/reg = <0x0 0x40000000 0x0 0x20000000>/reg = <0x0 0x40000000 0x0 0x40000000>/g' "$AX6_DTS_DIR"/*ax6* 2>/dev/null || true
           fi
 
+          # 5. 彻底清除 seed 模板中的冲突旧开关，防止残留
+          sed -i '/CONFIG_PACKAGE_luci-ssl-openssl/d' .config
+          sed -i '/CONFIG_NSS_MEM_PROFILE/d' .config
+          sed -i '/CONFIG_PACKAGE_zram-swap/d' .config
+
+          # 6. 追加专属硬件与插件配置
           cat << 'EOF' >> .config
           CONFIG_TARGET_qualcommax=y
           CONFIG_TARGET_qualcommax_ipq807x=y
           CONFIG_TARGET_qualcommax_ipq807x_DEVICE_redmi_ax6-stock=y
+          # CONFIG_NSS_MEM_PROFILE_Low is not set
           CONFIG_NSS_MEM_PROFILE_Medium=y
+          # CONFIG_PACKAGE_luci-ssl-openssl is not set
           CONFIG_PACKAGE_luci-ssl=y
+          # CONFIG_PACKAGE_zram-swap is not set
           CONFIG_PACKAGE_ca-bundle=y
           CONFIG_PACKAGE_luci=y
           CONFIG_PACKAGE_luci-base=y
@@ -80,6 +94,10 @@ jobs:
           EOF
 
           make defconfig
+
+          # 7. 打印最终生效的关键配置，方便在日志中直接核对
+          echo "=== Final Config Check ==="
+          grep -E "luci-ssl|NSS_MEM_PROFILE|ax6-stock" .config || true
 
       - name: Compile & Upload firmware
         env:
@@ -92,4 +110,4 @@ jobs:
             bin/targets/qualcommax/ipq807x/*redmi_ax6-stock*sysupgrade.bin \
             bin/targets/qualcommax/ipq807x/*redmi_ax6-stock*factory.ubi \
             --title "Redmi AX6 24.10 NSS (#${{ github.run_number }})" \
-            --notes "Built with ${{ github.event.inputs.repo }}"
+            --notes "Built with ${{ github.event.inputs.repo }} (redmi_ax6-stock + 1GB RAM + Full Chinese + IP 10.0.0.1/24)"
